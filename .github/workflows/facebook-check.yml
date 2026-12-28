@@ -1,0 +1,18 @@
+name: Check the Facebook key
+# Read-only. Runs when the branch check/facebook is pushed. Posts nothing.
+on:
+  push:
+    branches: ['check/facebook']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: python3 tools/facebook_check.py
