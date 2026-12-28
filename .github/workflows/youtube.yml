@@ -1,6 +1,7 @@
-name: Upload to YouTube
-# Runs once, when a new branch called post/<name> appears. It uploads the video that
-# post/job.json describes, then deletes that branch. It never edits or deletes YouTube videos.
+name: Post a video
+# Runs once, when a new branch called post/<name> appears. It posts the video that post/job.json
+# describes, then deletes that branch. It never edits or deletes anything already posted.
+# YouTube: always, unless job.json has "youtube": false. Facebook: only if job.json has "facebook".
 on:
   push:
     branches: ['post/**']
@@ -19,10 +20,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Upload
+      - name: Read the job
+        id: job
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          j = json.load(open("post/job.json", encoding="utf-8"))
+          print("youtube=" + str(j.get("youtube") is not False).lower())
+          print("facebook=" + str(isinstance(j.get("facebook"), dict)).lower())
+          PY
+      - name: YouTube
+        if: steps.job.outputs.youtube == 'true'
         env:
           YT_KEY: ${{ secrets.YT_KEY }}
         run: python3 tools/youtube_upload.py
+      - name: Facebook
+        # Runs even if YouTube failed, so one site cannot hold up the other.
+        if: ${{ !cancelled() && steps.job.outputs.facebook == 'true' }}
+        env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: |
+          command -v ffprobe >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+          python3 tools/facebook_upload.py
       - name: Delete the posted branch
         env:
           GH_TOKEN: ${{ github.token }}
