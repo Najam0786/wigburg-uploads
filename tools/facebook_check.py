@@ -11,11 +11,13 @@ def get(path, token=KEY, **q):
         except Exception: x = {}
         return {"error": x.get("message", str(e)).replace(token, "***"), "code": x.get("code")}
 print("key present:", bool(KEY), "length:", len(KEY))
-me = get("me", fields="id,name"); print("key belongs to:", me.get("name"), me.get("id"), me.get("error", ""))
+PAGE = "wigburggenai"; same = lambda n: "".join((n or "").lower().split()) == PAGE
+me = get("me", fields="id,name"); print("key belongs to:", "our page" if same(me.get("name")) else "a person" if me.get("id") else "nobody", me.get("error", ""))
+c = get("me", fields="category,is_published"); print("page published:", c.get("is_published"), c.get("error", ""))
 d = get("debug_token", input_token=KEY)
 i = d.get("data", {}); day = lambda t: "never" if t == 0 else str(datetime.datetime.fromtimestamp(t, datetime.timezone.utc).date()) if t else "?"
 print("type:", i.get("type"), "| app:", i.get("application"), i.get("app_id"), "| valid:", i.get("is_valid"), "| ends:", day(i.get("expires_at")), "| data access ends:", day(i.get("data_access_expires_at")), d.get("error", ""))
 print("allowed:", ", ".join(i.get("scopes", [])))
 a = get("me/accounts", fields="id,name,tasks")
-for p in a.get("data", []): print("page:", p["name"], p["id"], "tasks:", ",".join(p.get("tasks", [])))
+for p in a.get("data", []): print("page:", "ours" if same(p["name"]) else "another one", "tasks:", ",".join(p.get("tasks", [])))
 print("pages error:", a.get("error", "none"))
