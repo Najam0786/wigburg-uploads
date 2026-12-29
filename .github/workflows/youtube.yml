@@ -20,6 +20,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Unlock the video
+        # The branch holds only a locked box. It is opened here, on a machine GitHub wipes afterwards.
+        run: |
+          if [ -d post/locked ]; then python3 tools/locked.py unlock; fi
+        env:
+          VIDEO_KEY: ${{ secrets.VIDEO_KEY }}
       - name: Read the job
         id: job
         run: |
