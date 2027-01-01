@@ -1,0 +1,93 @@
+name: Facebook duplicate audit (read only)
+on:
+  push:
+    branches: ['facebook/audit-20270101']
+    paths: ['.github/workflows/facebook-duplicate-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check page authorization and published content
+        env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, urllib.request, urllib.parse, urllib.error, unicodedata, difflib
+          BASE='https://graph.facebook.com/v26.0/'
+          def normal(s):
+              return ' '.join(re.findall(r'\w+',unicodedata.normalize('NFKC',str(s)).casefold()))
+          def get(endpoint, token, params=None):
+              url=BASE+endpoint.lstrip('/')+'?'+urllib.parse.urlencode(params or {})
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
+              try:
+                  with urllib.request.urlopen(req,timeout=40) as res:
+                      return json.load(res)
+              except urllib.error.HTTPError as e:
+                  try: d=json.load(e).get('error',{})
+                  except Exception: d={}
+                  print('Graph endpoint:',endpoint.split('/')[-1], 'HTTP',e.code,'Graph code',d.get('code'),'subcode',d.get('error_subcode'),flush=True)
+                  return None
+              except Exception as e:
+                  print('Graph request failed:',type(e).__name__,flush=True)
+                  return None
+          def collect(path,token,fields):
+              rows=[]; after=None
+              for _ in range(20):
+                  q={'fields':fields,'limit':100}
+                  if after:q['after']=after
+                  res=get(path,token,q)
+                  if res is None:return rows,False
+                  rows.extend(res.get('data',[]))
+                  paging=res.get('paging') or {}
+                  if not paging.get('next'):return rows,True
+                  new=(paging.get('cursors') or {}).get('after')
+                  if not new or new==after:return rows,False
+                  after=new
+              return rows,False
+          token=os.environ.get('FB_KEY','').strip()
+          if not token:raise SystemExit('FB_KEY missing')
+          if token.startswith('{'):
+              try:
+                  d=json.loads(token);token=next((str(d[k]).strip() for k in ('page_access_token','access_token','token','FB_KEY') if d.get(k)), '')
+              except Exception:raise SystemExit('FB_KEY format not supported')
+          if not token:raise SystemExit('FB_KEY did not contain a token')
+          me=get('me',token,{'fields':'id,name'})
+          if not me:raise SystemExit('Unable to verify Facebook authorization')
+          if normal(me.get('name','')).replace(' ','')=='wigburggenai':
+              page=me['id']
+          else:
+              accounts,complete=collect('me/accounts',token,'id,name,access_token')
+              matches=[p for p in accounts if normal(p.get('name','')).replace(' ','')=='wigburggenai']
+              if len(matches)!=1:raise SystemExit('Authorization did not identify exactly one Wigburg Gen AI page')
+              page=matches[0]['id'];token=matches[0]['access_token']
+              print('::add-mask::'+token,flush=True)
+          print('Verified Wigburg Gen AI page',page,flush=True)
+          posts,posts_ok=collect(page+'/published_posts',token,'id,message,permalink_url,attachments{media_type,type}')
+          reels,reels_ok=collect(page+'/video_reels',token,'id,description,title,permalink_url,length')
+          if not reels_ok:
+              minimal,minimal_ok=collect(page+'/video_reels',token,'id')
+              if minimal_ok:
+                  reels=[];reels_ok=True
+                  for item in minimal:
+                      d=get(item['id'],token,{'fields':'id,description,title,permalink_url,length'})
+                      if d is None:reels_ok=False;break
+                      reels.append(d)
+          print('Published posts count',len(posts),'complete',posts_ok,'reels count',len(reels),'complete',reels_ok,flush=True)
+          titles=json.loads("[{\"n\":1,\"title\":\"You can fly a TEAPOT in this Roblox game 🫖\"},{\"n\":2,\"title\":\"Can you reach SPACE in Roblox? 🪐\"},{\"n\":3,\"title\":\"In this Roblox game, sharks can FLY 🦈\"},{\"n\":4,\"title\":\"Robo shark or mecha dragon: which would YOU ride? 🦈🐉\"},{\"n\":5,\"title\":\"This Roblox game gave me a rocket skateboard 🔥\"},{\"n\":6,\"title\":\"Three silly gizmos. One big FLING 🚀\"},{\"n\":7,\"title\":\"Can a cube win a rolling race? 🟥\"},{\"n\":8,\"title\":\"What if you fell through the Earth? 🌍\"},{\"n\":9,\"title\":\"How many YEARS of work buys a superyacht? 🛥️\"},{\"n\":10,\"title\":\"Does a 1,000-year-old Viking poem explain Rune King Thor? ⚡\"},{\"n\":11,\"title\":\"What if Sentry used his FULL power on Doctor Doom? ☀️\"},{\"n\":12,\"title\":\"Who was the Tony in the spaceship? 🚀\"},{\"n\":13,\"title\":\"How much of the world's GOLD is yours? 🪙\"},{\"n\":14,\"title\":\"Can you out-save ELON MUSK? 💵\"},{\"n\":15,\"title\":\"Could you afford CAPTAIN AMERICA'S shield? 💰\"},{\"n\":16,\"title\":\"A coin-sized BLACK HOLE inside the Earth?! 🕳️\"},{\"n\":17,\"title\":\"Would you survive the SNAP in real life? 😳\"},{\"n\":18,\"title\":\"Is someone watching the DINOSAURS right now? 🦖\"},{\"n\":19,\"title\":\"28,000 bath toys fell into the ocean 🦆\"},{\"n\":20,\"title\":\"What if a swimming pool was 10 KM deep? 😨\"},{\"n\":21,\"title\":\"How long would you be STUCK in an elevator to space? 🚀\"},{\"n\":22,\"title\":\"This job offer helped steal $6 BILLION 😳\"},{\"n\":23,\"title\":\"He opened one file from a job interview 😨\"},{\"n\":24,\"title\":\"How $6.3 BILLION vanished 💸\"},{\"n\":25,\"title\":\"Reporters went to the fake company's office. They found chickens 🐔\"},{\"n\":26,\"title\":\"He fooled the CIA out of 298 gold bars 🤫\"},{\"n\":27,\"title\":\"His fake top secret program needed... beach houses? 🏖️\"},{\"n\":28,\"title\":\"Someone at the CIA finally asked where the money was going 🤐\"},{\"n\":29,\"title\":\"The CIA checked the storage room. The gold was gone 😳\"},{\"n\":30,\"title\":\"They robbed the Louvre in under 8 minutes 💎\"},{\"n\":31,\"title\":\"They robbed the Louvre... and dropped a crown 👑\"},{\"n\":32,\"title\":\"The Louvre camera password was WHAT?! 🔐\"},{\"n\":33,\"title\":\"Where are the $100M Louvre jewels? 💎\"},{\"n\":34,\"title\":\"He sold the Eiffel Tower... then tried again 🗼\"},{\"n\":35,\"title\":\"He sold people a box that \\\"copied\\\" money 💵\"},{\"n\":36,\"title\":\"Why did this con man ask for a BRIBE? 🤫\"},{\"n\":37,\"title\":\"What job did they write on this con man's death certificate? 👀\"},{\"n\":38,\"title\":\"Australia went to WAR with birds... and lost 🐦\"},{\"n\":39,\"title\":\"\\\"We'd like to borrow some machine guns.\\\" 😂\"},{\"n\":40,\"title\":\"1,000 emus walked into an ambush... 😳\"},{\"n\":41,\"title\":\"Who deserves the medal: the soldiers or the emus? 🏅\"},{\"n\":42,\"title\":\"Kya tum ELON MUSK se zyada paise bacha sakte ho? 💵\"},{\"n\":43,\"title\":\"Kya tum CAPTAIN AMERICA ki shield khareed sakte ho? 💰\"},{\"n\":44,\"title\":\"Dharti ke andar SIKKE jitna BLACK HOLE?! 🕳️\"},{\"n\":45,\"title\":\"SNAP sach mein hua toh kya tum bachoge? 😳\"},{\"n\":46,\"title\":\"Kya koi ABHI dinosaur dekh raha hai? 🦖\"},{\"n\":47,\"title\":\"28,000 khilaune samundar mein gir gaye! 🦆\"},{\"n\":48,\"title\":\"Agar swimming pool 10 KM gehra ho toh? 😨\"},{\"n\":49,\"title\":\"Space wali LIFT mein kitne din phasoge? 🚀\"}]")
+          matches=[]
+          for target in titles:
+              want=normal(target['title'])
+              for row in posts+reels:
+                  val=str(row.get('message') or row.get('title') or row.get('description') or '')
+                  first=normal(val.splitlines()[0] if val else '')
+                  if not first:continue
+                  score=difflib.SequenceMatcher(None,want,first).ratio()
+                  if want in first or first in want and len(first)>18 or score>=0.68:
+                      matches.append({'n':target['n'],'score':round(score,2),'id':row.get('id')})
+          print('AUDIT_RESULT',json.dumps({'page':page,'posts_complete':posts_ok,'reels_complete':reels_ok,'matches':matches}),flush=True)
+          if not (posts_ok and reels_ok):raise SystemExit('Could not complete both duplicate checks; do not publish automatically')
+          
+          PY
