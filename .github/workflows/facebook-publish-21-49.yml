@@ -1,0 +1,136 @@
+name: Resume Facebook publishing videos 21 to 49
+on:
+  push:
+    branches: ['facebook/audit-20270101']
+    paths: ['.github/workflows/facebook-publish-21-49.yml']
+permissions:
+  contents: read
+concurrency:
+  group: wigburg-facebook-publishing
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Publish one at a time and verify without re-uploading
+        env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,re,time,hashlib,unicodedata,difflib,urllib.request,urllib.parse,urllib.error
+          BASE='https://graph.facebook.com/v26.0/'
+          EXPECTED='1556073874256953'
+          def normal(s):return ' '.join(re.findall(r'\w+',unicodedata.normalize('NFKC',str(s)).casefold()))
+          def request(url,token=None,method='GET',data=None,headers=None):
+              h=dict(headers or {})
+              if token:h['Authorization']='Bearer '+token
+              req=urllib.request.Request(url,data=data,headers=h,method=method)
+              try:
+                  with urllib.request.urlopen(req,timeout=180) as res:return json.load(res)
+              except urllib.error.HTTPError as e:
+                  try: d=json.load(e).get('error',{})
+                  except Exception:d={}
+                  raise RuntimeError('HTTP '+str(e.code)+' Graph code '+str(d.get('code'))+' subcode '+str(d.get('error_subcode'))) from None
+              except Exception as e:raise RuntimeError('Request failed: '+type(e).__name__) from None
+          def api(path,token,params=None,method='GET'):
+              form=urllib.parse.urlencode(params or {})
+              if method=='GET':return request(BASE+path+'?'+form,token)
+              return request(BASE+path,token,'POST',form.encode(),{'Content-Type':'application/x-www-form-urlencoded'})
+          def collect(path,token,fields):
+              rows=[]; after=None
+              for _ in range(20):
+                  q={'fields':fields,'limit':100}
+                  if after:q['after']=after
+                  res=api(path,token,q);rows.extend(res.get('data',[]))
+                  paging=res.get('paging') or {}
+                  if not paging.get('next'):return rows
+                  new=(paging.get('cursors') or {}).get('after')
+                  if not new or new==after:raise RuntimeError('Incomplete publication history')
+                  after=new
+              raise RuntimeError('Too many publication history pages')
+          def history(token,page):
+              posts=collect(page+'/published_posts',token,'id,message,permalink_url,attachments{media_type,type}')
+              try:reels=collect(page+'/video_reels',token,'id,description,title,permalink_url,length')
+              except RuntimeError:
+                  reels=[api(row['id'],token,{'fields':'id,description,title,permalink_url,length'}) for row in collect(page+'/video_reels',token,'id')]
+              return posts+reels
+          def dup(cap,history):
+              want=normal(cap.splitlines()[0])
+              for row in history:
+                  for val in [row.get('title'),row.get('description'),row.get('message')]:
+                      if not val:continue
+                      first=normal(val.splitlines()[0])
+                      if not first:continue
+                      score=difflib.SequenceMatcher(None,want,first).ratio()
+                      if want in first or (first in want and len(first)>18) or score>=0.84:return row.get('id')
+              return None
+          token=os.environ.get('FB_KEY','').strip()
+          if token.startswith('{'):
+              d=json.loads(token);token=next((str(d[k]).strip() for k in ('page_access_token','access_token','token','FB_KEY') if d.get(k)),'')
+          if not token:raise SystemExit('FB_KEY missing')
+          me=api('me',token,{'fields':'id,name'})
+          if str(me.get('id'))==EXPECTED and normal(me.get('name','')).replace(' ','')=='wigburggenai':
+              page=EXPECTED
+          else:
+              accounts=collect('me/accounts',token,'id,name,access_token')
+              matches=[p for p in accounts if str(p.get('id'))==EXPECTED and normal(p.get('name','')).replace(' ','')=='wigburggenai']
+              if len(matches)!=1:raise SystemExit('Page verification failed')
+              page=EXPECTED;token=matches[0]['access_token'];print('::add-mask::'+token,flush=True)
+          rows=history(token,page)
+          records=json.loads("[{\"n\":21,\"caption\":\"How long would you be STUCK in an elevator to space? 🚀\\n\\nAbout a week at 200 km/h. Unless a kid gets in.\\nWho would you hate to be stuck with? 👇\\n\\nOriginal animation and music by WIGBURG, made with AI help and an AI voice.\\n\\n#space #science #funny #3danimation\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e6288396a525d2ad7130\",\"sha256\":\"4b3818658f067b9220fddf6f6c994cbbc38e4e9c41b3ea15a3a62e029d32df35\",\"size\":9516384},{\"n\":22,\"caption\":\"This job offer helped steal $6 BILLION 😳\\n\\nThe company was fake. The CEO was fake. But the file they sent him was very real.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSource: Reuters via NBC News. Not connected to Binance. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#crypto #cybersecurity #scam #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e62c28e81da6694c372a\",\"sha256\":\"a00bfc490980425f76fe8a7984bb10e10f00b042496a7d6616c1c556edba4160\",\"size\":7128475},{\"n\":23,\"caption\":\"He opened one file from a job interview 😨\\n\\nNothing happened... or so he thought.\\nWould you have opened it? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nThe spoken lines are re-enacted. Not connected to Binance. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#cybersecurity #scam #truecrime #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e6304d8747557a1c3550\",\"sha256\":\"c02bf87fa745794aa94833975ca0a488c2097b4cf800b1397f1b5335a1fc7296\",\"size\":7092457},{\"n\":24,\"caption\":\"How $6.3 BILLION vanished 💸\\n\\nMost of it was gone in about half an hour. One transfer moved about $2.5 billion.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSources: Binance, Elliptic. Not connected to Binance. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#crypto #heist #money #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e6346e8ec2f4b1540fad\",\"sha256\":\"1ccb3534bfa2177ed76b41974ac83ddc62fbcf4cf29e489326a9e214c77d0da5\",\"size\":6974641},{\"n\":25,\"caption\":\"Reporters went to the fake company's office. They found chickens 🐔\\n\\nAbout two weeks before the heist, it had posted advice on how to protect yourself from hackers.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSource: Bloomberg. Not connected to Binance. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#scam #cybersecurity #truecrime #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e639a48f01aa3e25c5d9\",\"sha256\":\"7910033f930a828978558fe9648181436c7fd3ca2aef4e6ed31816a0e2e47336\",\"size\":7915660},{\"n\":26,\"caption\":\"He fooled the CIA out of 298 gold bars 🤫\\n\\nHe didn't rob a bank. He didn't dig a tunnel. So how did he do it?\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSource: US Justice Department. Cartoon characters, re-enacted lines. Not connected to the CIA. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#cia #truecrime #gold #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e63d6e8ec2f4b1540fbf\",\"sha256\":\"4b7fd91cd6a83b7a5222ca9ff9cfb7699ad7de83febaa52cfb3be4520f9ff0cc\",\"size\":7589529},{\"n\":27,\"caption\":\"His fake top secret program needed... beach houses? 🏖️\\n\\nIt was \\\"classified\\\", so asking was difficult.\\nWould you have asked? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nCartoon characters, re-enacted lines. Not connected to the CIA. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#cia #truecrime #money #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e6423334fdbea48e51e7\",\"sha256\":\"d0e5365e9297329be3afe8f9f21fb04744ae7c794ebff2d6637b2fad898ee4f4\",\"size\":7171034},{\"n\":28,\"caption\":\"Someone at the CIA finally asked where the money was going 🤐\\n\\nHis answer? \\\"You don't have a need to know.\\\"\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nCartoon characters, re-enacted lines. Not connected to the CIA. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#cia #truecrime #secrets #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e6496e8ec2f4b1540fd3\",\"sha256\":\"8c29030d9958d88c63d84ba5ea23a02d985db29d0a5cdfe284c0d90b516817ea\",\"size\":6907980},{\"n\":29,\"caption\":\"The CIA checked the storage room. The gold was gone 😳\\n\\nThen agents searched his house.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nCartoon characters, re-enacted lines. Not connected to the CIA. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#cia #truecrime #gold #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8318396a525d2ad751d\",\"sha256\":\"92b5e6e466e6ad93c44e12336da7891e49bb42f144cd2df3c9e5ec14bc64caaa\",\"size\":8672572},{\"n\":30,\"caption\":\"They robbed the Louvre in under 8 minutes 💎\\n\\nIn daylight. With visitors inside. And the jewels are still missing.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nThe suspects have not been convicted. Invented cartoon people. Not connected to the Louvre. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#louvre #heist #paris #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e83a4d8747557a1c392e\",\"sha256\":\"1196b604970ef0d1ea0aa7d8014f969f57bf0a54f3dcc69aaccc9e670e2b4cb6\",\"size\":7293003},{\"n\":31,\"caption\":\"They robbed the Louvre... and dropped a crown 👑\\n\\nAn empress's crown with more than 1,300 diamonds, found lying outside.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nThe suspects have not been convicted. Invented cartoon people. Not connected to the Louvre. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#louvre #heist #crown #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e82d4d8747557a1c3917\",\"sha256\":\"d242dde42057cdee3845db6f1f35f857ef7431230a57cbf5ade885c6f9688ab0\",\"size\":9031559},{\"n\":32,\"caption\":\"The Louvre camera password was WHAT?! 🔐\\n\\nReportedly found in a security check back in 2014.\\nGuess it before the end 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nInvented cartoon people. Not connected to the Louvre. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#louvre #cybersecurity #password #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e84d72f9a1108d01aeb3\",\"sha256\":\"b49dfd72e56886dc54c96027b6e33a71db6d12e0e1143dd8a5a7d1a07876760a\",\"size\":8443554},{\"n\":33,\"caption\":\"Where are the $100M Louvre jewels? 💎\\n\\nHidden near Paris, handed to someone bigger, or broken apart?\\nWhat do you think? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nThese are possibilities, not proven facts. The suspects have not been convicted. Not connected to the Louvre. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#louvre #jewels #mystery #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e85272f9a1108d01aeba\",\"sha256\":\"92d63343df01cc0d9e0bbc715c252fe104122c06c44fbf3062901c8032e6859d\",\"size\":7556691},{\"n\":34,\"caption\":\"He sold the Eiffel Tower... then tried again 🗼\\n\\nParis, 1925. One con man, one very famous tower.\\nWould you have believed him? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSome details of the story cannot be proven. Re-enacted lines. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#eiffeltower #conman #history #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8488396a525d2ad754a\",\"sha256\":\"b25c2bb4812e53b9524510e337a18187067abbe557cc386a5d6befa12daaedf3\",\"size\":6048456},{\"n\":35,\"caption\":\"He sold people a box that \\\"copied\\\" money 💵\\n\\nThe six-hour wait? That was his head start.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nRe-enacted lines. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#conman #scam #history #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8433334fdbea48e55ba\",\"sha256\":\"eabd201845767004d3f00a1b11529839c54907b7fd86d2994353fd3c252eac1c\",\"size\":7661783},{\"n\":36,\"caption\":\"Why did this con man ask for a BRIBE? 🤫\\n\\nBecause it made the buyer trust him.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nSome details of the story cannot be proven. Re-enacted lines. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#conman #psychology #history #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e85672f9a1108d01aec5\",\"sha256\":\"fe92dbdc8638ab035cd70f4b4b5cbb21b277c437a541327f261ee09cf547433c\",\"size\":8110876},{\"n\":37,\"caption\":\"What job did they write on this con man's death certificate? 👀\\n\\nGuess before the end.\\nDid you get it? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nOriginal cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#conman #history #truestory #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e85e6e8ec2f4b15413cd\",\"sha256\":\"e5916f545a15aa0604c95a539aabf2ab5e833c719762aaebfefb43076bc54468\",\"size\":8344250},{\"n\":38,\"caption\":\"Australia went to WAR with birds... and lost 🐦\\n\\nIt was 1932, and the emus were not impressed.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nOriginal cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#emuwar #australia #history #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e86b4d8747557a1c398f\",\"sha256\":\"4ca32ecb162d28484b4f9846afa3a6f263e40d194ddfd72c15a8f308754e0cb6\",\"size\":6241277},{\"n\":39,\"caption\":\"\\\"We'd like to borrow some machine guns.\\\" 😂\\n\\nFarmers really asked for this, and the minister said yes.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nRe-enacted lines. Original cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#emuwar #australia #history #funny\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e86772f9a1108d01aee8\",\"sha256\":\"ead367927be02669a0aae29701bc64e8c2a112d969964495950ce8e9efa44c0a\",\"size\":8070448},{\"n\":40,\"caption\":\"1,000 emus walked into an ambush... 😳\\n\\nAnd then the gun jammed.\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nOriginal cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#emuwar #australia #history #explained\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8638396a525d2ad7579\",\"sha256\":\"3a4478a59ea0c82b23b2d93bd0b17831c8b252e66a55a3e344fa9b18778279cf\",\"size\":8169493},{\"n\":41,\"caption\":\"Who deserves the medal: the soldiers or the emus? 🏅\\n\\nThe Great Emu War, 1932.\\nWhose side are you on? 👇\\nFull story in under 5 minutes on YouTube: Wigburg Gen AI\\n\\nOriginal cartoon by WIGBURG, made with AI help and AI voices.\\n\\n#emuwar #australia #history #funny\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e85a72f9a1108d01aec9\",\"sha256\":\"b0079e84ea7d1b65bcbe79d29fb48eb18570a992acee5f8ffceeda093cf26ff8\",\"size\":6778150},{\"n\":42,\"caption\":\"Kya tum ELON MUSK se zyada paise bacha sakte ho? 💵\\n\\nPyramid banne ke din se roz $10,000 bachao... phir bhi uske 2% tak nahin pahunchoge!\\nToh asal mein koi itna ameer banta kaise hai? 👇\\n\\nMusk: December 2026 ke aakhir mein kareeb $900 billion, zyadatar shares; andaaze roz badalte hain. Interest aur kharcha nahin gina. Financial advice nahin, Elon Musk se koi connection nahin. Original animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#elonmusk #money #hindi #hindifacts\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e87072f9a1108d01aefa\",\"sha256\":\"75cbee3d1f31840ef31d66624cd67b356cf7d3ecd27473e78d40852625d04519\",\"size\":9597379},{\"n\":43,\"caption\":\"Kya tum CAPTAIN AMERICA ki shield khareed sakte ho? 💰\\n\\nPoori vibranium ki ho, toh kareeb ₹505 crore!\\nRakhoge ya bech doge? 👇\\n\\nHisaab: 5.4 kg, $10,000 per gram (jo fans aam taur par batate hain). Unofficial fan commentary, Marvel ya Disney se koi connection nahin. Original animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#captainamerica #vibranium #hindi #whatif\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e881a48f01aa3e25ca65\",\"sha256\":\"6604cbaf0ac18372fac640fd9bb54f64bc33254a0780c74c21b48aa2979717cc\",\"size\":9326970},{\"n\":44,\"caption\":\"Dharti ke andar SIKKE jitna BLACK HOLE?! 🕳️\\n\\nWazan poori dharti ke barabar! Wo humein niglega nahin. Usse bhi bura karega.\\nTum kahan se dekhoge: chaand se ya Mangal se? 👇\\n\\nSources: NASA, aur physicist Frank Heile ka andaaza. Original animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#blackhole #space #hindi #science\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e87cab26feef8bb498cd\",\"sha256\":\"55b933b0f7a83bb2b692e1b928d42771f434bd8e0a2f61e57992308d230f64c1\",\"size\":8863159},{\"n\":45,\"caption\":\"SNAP sach mein hua toh kya tum bachoge? 😳\\n\\nKareeb 4.15 arab log bachenge. Aur asli winner? Machhar! 🦟\\nPhone number ka aakhri ank: bas EVEN ya ODD likho 👇\\n\\nSources: UN, Gizmodo. Unofficial fan commentary, Marvel ya Disney se koi connection nahin. Original animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#hindi #whatif #science #marvel\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8853334fdbea48e5645\",\"sha256\":\"278835c9606c0c70a09917d8681e4e240b129c38b8e22ad9c9b58eafd1510dba\",\"size\":8329884},{\"n\":46,\"caption\":\"Kya koi ABHI dinosaur dekh raha hai? 🦖\\n\\n6.6 crore light year door se aakhri dinosaur abhi bhi dikhenge! Bas ek dikkat hai: telescope.\\n10 saal pehle tum kya kar rahe the? 👇\\n\\nSources: NASA Space Place, Scientific American. Original animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#dinosaur #space #hindi #science\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e8776e8ec2f4b1541405\",\"sha256\":\"f582812ed12453c1106572addf74144069a00f4e5c62354f40c85d883d0b9a54\",\"size\":8671179},{\"n\":47,\"caption\":\"28,000 khilaune samundar mein gir gaye! 🦆\\n\\n1992 mein ek toofan ne inhe jahaaz se gira diya. Mahino baad ye Alaska mein milne lage.\\nAgar aapko mile toh rakhoge? 👇\\n\\nOriginal animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#hindi #facts #samundar #3danimation\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e88d72f9a1108d01af30\",\"sha256\":\"a4312e1c93bd7c3cd890fbc2ffbc992aa285f38c8df447aa5c35e8798a83ec00\",\"size\":9350788},{\"n\":48,\"caption\":\"Agar swimming pool 10 KM gehra ho toh? 😨\\n\\nKevin ko andar phenkte hain aur dekhte hain!\\nTum kitna neeche jaoge? 👇\\n\\nOriginal animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#hindi #whatif #science #3danimation\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e896a48f01aa3e25ca9b\",\"sha256\":\"eef53415589a09e5b6574cebad0a4f1997b99bee887f4c8c2b93e8bd482c0a40\",\"size\":9419668},{\"n\":49,\"caption\":\"Space wali LIFT mein kitne din phasoge? 🚀\\n\\n200 ki speed se poora ek hafta... jab tak ek bachcha na aa jaye!\\nKiske saath phasna sabse bura hoga? 👇\\n\\nOriginal animation aur music by WIGBURG, AI ki madad se bana, AI voice ke saath.\\n\\n#hindi #space #funny #3danimation\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e89172f9a1108d01af3b\",\"sha256\":\"5420d4b31261ad23f10ce1a95cc2818c5f4dcd95e0f78ec88e7d5966d123032d\",\"size\":9377890}]")
+          for row in records:
+              n=row['n']; vid=None; stage='duplicate_check'
+              try:
+                  rows=history(token,page)
+                  match=dup(row['caption'],rows)
+                  if match:
+                      print('FB_RESULT '+json.dumps({'n':n,'status':'skipped_duplicate','existing_id':match}),flush=True);continue
+                  stage='download'
+                  u=urllib.parse.urlparse(row['source'])
+                  if u.scheme!='https' or u.hostname!='buffer-media-uploads.s3.amazonaws.com':raise RuntimeError('Unexpected media source')
+                  with urllib.request.urlopen(row['source'],timeout=90) as res:media=res.read(row['size']+1)
+                  if len(media)!=row['size'] or hashlib.sha256(media).hexdigest()!=row['sha256']:raise RuntimeError('Asset integrity check failed')
+                  stage='start'
+                  start=api(page+'/video_reels',token,{'upload_phase':'start'},'POST');vid=str(start['video_id']);upload=start['upload_url']
+                  p=urllib.parse.urlparse(upload)
+                  if p.scheme!='https' or p.hostname!='rupload.facebook.com':raise RuntimeError('Unexpected upload host')
+                  stage='upload'
+                  res=request(upload,None,'POST',media,{'Authorization':'OAuth '+token,'offset':'0','file_size':str(len(media)),'Content-Type':'application/octet-stream'})
+                  if not res.get('success'):raise RuntimeError('Upload not acknowledged')
+                  stage='publish'
+                  out=api(page+'/video_reels',token,{'video_id':vid,'upload_phase':'finish','video_state':'PUBLISHED','description':row['caption']},'POST')
+                  if not out.get('success'):raise RuntimeError('Publish not acknowledged')
+                  print('FB_ACCEPTED '+json.dumps({'n':n,'video_id':vid}),flush=True)
+                  stage='verification';confirmed=False
+                  for _ in range(36):
+                      try:
+                          status=api(vid,token,{'fields':'status'}).get('status',{})
+                      except RuntimeError as err:
+                          if 'HTTP 400 Graph code 100 subcode 33' not in str(err):raise
+                          # The video may not yet be accessible after publish acknowledgement. Read only.
+                          try:
+                              matched=history(token,page)
+                              if any(str(x.get('id'))==vid for x in matched):
+                                  confirmed=True;break
+                          except RuntimeError as history_err:
+                              if 'HTTP 400 Graph code 100 subcode 33' not in str(history_err):raise
+                          time.sleep(5);continue
+                      phases=[status.get(k,{}) for k in ('uploading_phase','processing_phase','publishing_phase')]
+                      if status.get('video_status')=='error' or any(x.get('status') in ('error','failed') for x in phases):raise RuntimeError('Facebook reported video processing or publishing error')
+                      if status.get('publishing_phase',{}).get('status')=='complete':
+                          confirmed=True;break
+                      time.sleep(5)
+                  if not confirmed:
+                      print('FB_RESULT '+json.dumps({'n':n,'status':'accepted_unconfirmed','video_id':vid}),flush=True)
+                      raise SystemExit('Publishing not confirmed; stop to avoid duplicates')
+                  try:link=api(vid,token,{'fields':'permalink_url'}).get('permalink_url')
+                  except RuntimeError:link=None
+                  print('FB_RESULT '+json.dumps({'n':n,'status':'published','video_id':vid,'link':link}),flush=True)
+                  rows.append({'id':vid,'description':row['caption']})
+              except Exception as e:
+                  print('FB_RESULT '+json.dumps({'n':n,'status':'stopped','stage':stage,'video_id':vid,'error':str(e) if isinstance(e,RuntimeError) else type(e).__name__}),flush=True)
+                  raise SystemExit('Stopped after first failure; no automatic retry')
+          
+          PY
