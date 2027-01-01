@@ -1,0 +1,124 @@
+name: Publish Facebook video 01 once
+on:
+  push:
+    branches: ['facebook/audit-20270101']
+    paths: ['.github/workflows/facebook-publish-01.yml']
+permissions:
+  contents: read
+concurrency:
+  group: wigburg-facebook-publishing
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publish video 01 and verify
+        env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,re,time,hashlib,unicodedata,difflib,urllib.request,urllib.parse,urllib.error
+          BASE='https://graph.facebook.com/v26.0/'
+          EXPECTED='1556073874256953'
+          def normal(s):return ' '.join(re.findall(r'\w+',unicodedata.normalize('NFKC',str(s)).casefold()))
+          def request(url,token=None,method='GET',data=None,headers=None):
+              h=dict(headers or {})
+              if token:h['Authorization']='Bearer '+token
+              req=urllib.request.Request(url,data=data,headers=h,method=method)
+              try:
+                  with urllib.request.urlopen(req,timeout=180) as res:return json.load(res)
+              except urllib.error.HTTPError as e:
+                  try: d=json.load(e).get('error',{})
+                  except Exception:d={}
+                  raise RuntimeError('HTTP '+str(e.code)+' Graph code '+str(d.get('code'))+' subcode '+str(d.get('error_subcode'))) from None
+              except Exception as e:raise RuntimeError('Request failed: '+type(e).__name__) from None
+          def api(path,token,params=None,method='GET'):
+              form=urllib.parse.urlencode(params or {})
+              if method=='GET':return request(BASE+path+'?'+form,token)
+              return request(BASE+path,token,'POST',form.encode(),{'Content-Type':'application/x-www-form-urlencoded'})
+          def collect(path,token,fields):
+              rows=[]; after=None
+              for _ in range(20):
+                  q={'fields':fields,'limit':100}
+                  if after:q['after']=after
+                  res=api(path,token,q);rows.extend(res.get('data',[]))
+                  paging=res.get('paging') or {}
+                  if not paging.get('next'):return rows
+                  new=(paging.get('cursors') or {}).get('after')
+                  if not new or new==after:raise RuntimeError('Incomplete publication history')
+                  after=new
+              raise RuntimeError('Too many publication history pages')
+          def history(token,page):
+              posts=collect(page+'/published_posts',token,'id,message,permalink_url,attachments{media_type,type}')
+              try:reels=collect(page+'/video_reels',token,'id,description,title,permalink_url,length')
+              except RuntimeError:
+                  reels=[api(row['id'],token,{'fields':'id,description,title,permalink_url,length'}) for row in collect(page+'/video_reels',token,'id')]
+              return posts+reels
+          def dup(cap,history):
+              want=normal(cap.splitlines()[0])
+              for row in history:
+                  for val in [row.get('title'),row.get('description'),row.get('message')]:
+                      if not val:continue
+                      first=normal(val.splitlines()[0])
+                      if not first:continue
+                      score=difflib.SequenceMatcher(None,want,first).ratio()
+                      if want in first or (first in want and len(first)>18) or score>=0.68:return row.get('id')
+              return None
+          token=os.environ.get('FB_KEY','').strip()
+          if token.startswith('{'):
+              d=json.loads(token);token=next((str(d[k]).strip() for k in ('page_access_token','access_token','token','FB_KEY') if d.get(k)),'')
+          if not token:raise SystemExit('FB_KEY missing')
+          me=api('me',token,{'fields':'id,name'})
+          if str(me.get('id'))==EXPECTED and normal(me.get('name','')).replace(' ','')=='wigburggenai':
+              page=EXPECTED
+          else:
+              accounts=collect('me/accounts',token,'id,name,access_token')
+              matches=[p for p in accounts if str(p.get('id'))==EXPECTED and normal(p.get('name','')).replace(' ','')=='wigburggenai']
+              if len(matches)!=1:raise SystemExit('Page verification failed')
+              page=EXPECTED;token=matches[0]['access_token'];print('::add-mask::'+token,flush=True)
+          rows=history(token,page)
+          records=json.loads("[{\"n\":1,\"caption\":\"You can fly a TEAPOT in this Roblox game 🫖\\n\\nNo wings. Just tea.\\nWhat would you fly? 👇\\n\\nPlay free on Roblox: search \\\"Gizmo Fling\\\" or open https://www.roblox.com/join/ukgdw\\nFor age-checked 16+. We made this game. Real gameplay, AI voice, made with AI help.\\n\\n#roblox #robloxgames #gizmofling #indiedev\",\"source\":\"https://buffer-media-uploads.s3.amazonaws.com/6b2e64f863d733aac8dbcf04/6b37e493a48f01aa3e25c2ac\",\"sha256\":\"38faa950c0e03ec7ba46c43ad7913e71fe279495f5b8b265d80bba7ee76b2200\",\"size\":9493515}]")
+          for row in records:
+              n=row['n']; vid=None; stage='duplicate_check'
+              try:
+                  match=dup(row['caption'],rows)
+                  if match:
+                      print('FB_RESULT '+json.dumps({'n':n,'status':'skipped_duplicate','existing_id':match}),flush=True);continue
+                  stage='download'
+                  u=urllib.parse.urlparse(row['source'])
+                  if u.scheme!='https' or u.hostname!='buffer-media-uploads.s3.amazonaws.com':raise RuntimeError('Unexpected media source')
+                  with urllib.request.urlopen(row['source'],timeout=90) as res:media=res.read(row['size']+1)
+                  if len(media)!=row['size'] or hashlib.sha256(media).hexdigest()!=row['sha256']:raise RuntimeError('Asset integrity check failed')
+                  stage='start'
+                  start=api(page+'/video_reels',token,{'upload_phase':'start'},'POST');vid=str(start['video_id']);upload=start['upload_url']
+                  p=urllib.parse.urlparse(upload)
+                  if p.scheme!='https' or p.hostname!='rupload.facebook.com':raise RuntimeError('Unexpected upload host')
+                  stage='upload'
+                  res=request(upload,None,'POST',media,{'Authorization':'OAuth '+token,'offset':'0','file_size':str(len(media)),'Content-Type':'application/octet-stream'})
+                  if not res.get('success'):raise RuntimeError('Upload not acknowledged')
+                  stage='publish'
+                  out=api(page+'/video_reels',token,{'video_id':vid,'upload_phase':'finish','video_state':'PUBLISHED','description':row['caption']},'POST')
+                  if not out.get('success'):raise RuntimeError('Publish not acknowledged')
+                  print('FB_ACCEPTED '+json.dumps({'n':n,'video_id':vid}),flush=True)
+                  stage='verification';confirmed=False
+                  for _ in range(36):
+                      status=api(vid,token,{'fields':'status'}).get('status',{})
+                      phases=[status.get(k,{}) for k in ('uploading_phase','processing_phase','publishing_phase')]
+                      if status.get('video_status')=='error' or any(x.get('status') in ('error','failed') for x in phases):raise RuntimeError('Facebook reported video processing or publishing error')
+                      if status.get('publishing_phase',{}).get('status')=='complete':
+                          confirmed=True;break
+                      time.sleep(5)
+                  if not confirmed:
+                      print('FB_RESULT '+json.dumps({'n':n,'status':'accepted_unconfirmed','video_id':vid}),flush=True)
+                      raise SystemExit('Publishing not confirmed; stop to avoid duplicates')
+                  try:link=api(vid,token,{'fields':'permalink_url'}).get('permalink_url')
+                  except RuntimeError:link=None
+                  print('FB_RESULT '+json.dumps({'n':n,'status':'published','video_id':vid,'link':link}),flush=True)
+                  rows.append({'id':vid,'description':row['caption']})
+              except Exception as e:
+                  print('FB_RESULT '+json.dumps({'n':n,'status':'stopped','stage':stage,'video_id':vid,'error':str(e) if isinstance(e,RuntimeError) else type(e).__name__}),flush=True)
+                  raise SystemExit('Stopped after first failure; no automatic retry')
+          
+          PY
