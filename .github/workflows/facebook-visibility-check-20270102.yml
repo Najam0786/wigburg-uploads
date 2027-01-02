@@ -1,0 +1,107 @@
+name: Facebook 49-Reel visibility audit (read only)
+on:
+  push:
+    branches: ['facebook/audit-20270101']
+    paths: ['.github/workflows/facebook-visibility-check-20270102.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read current page and Reel publication status
+        env:
+          FB_KEY: ${{ secrets.FB_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, re, urllib.request, urllib.parse, urllib.error, unicodedata, difflib
+          BASE='https://graph.facebook.com/v26.0/'
+          def normal(s):
+              return ' '.join(re.findall(r'\w+',unicodedata.normalize('NFKC',str(s)).casefold()))
+          def get(endpoint, token, params=None):
+              url=BASE+endpoint.lstrip('/')+'?'+urllib.parse.urlencode(params or {})
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
+              try:
+                  with urllib.request.urlopen(req,timeout=40) as res:
+                      return json.load(res)
+              except urllib.error.HTTPError as e:
+                  try: d=json.load(e).get('error',{})
+                  except Exception: d={}
+                  print('Graph endpoint:',endpoint.split('/')[-1], 'HTTP',e.code,'Graph code',d.get('code'),'subcode',d.get('error_subcode'),flush=True)
+                  return None
+              except Exception as e:
+                  print('Graph request failed:',type(e).__name__,flush=True)
+                  return None
+          def collect(path,token,fields):
+              rows=[]; after=None
+              for _ in range(20):
+                  q={'fields':fields,'limit':100}
+                  if after:q['after']=after
+                  res=get(path,token,q)
+                  if res is None:return rows,False
+                  rows.extend(res.get('data',[]))
+                  paging=res.get('paging') or {}
+                  if not paging.get('next'):return rows,True
+                  new=(paging.get('cursors') or {}).get('after')
+                  if not new or new==after:return rows,False
+                  after=new
+              return rows,False
+          token=os.environ.get('FB_KEY','').strip()
+          if not token:raise SystemExit('FB_KEY missing')
+          if token.startswith('{'):
+              try:
+                  d=json.loads(token);token=next((str(d[k]).strip() for k in ('page_access_token','access_token','token','FB_KEY') if d.get(k)), '')
+              except Exception:raise SystemExit('FB_KEY format not supported')
+          if not token:raise SystemExit('FB_KEY did not contain a token')
+          me=get('me',token,{'fields':'id,name'})
+          if not me:raise SystemExit('Unable to verify Facebook authorization')
+          if normal(me.get('name','')).replace(' ','')=='wigburggenai':
+              page=me['id']
+          else:
+              accounts,complete=collect('me/accounts',token,'id,name,access_token')
+              matches=[p for p in accounts if normal(p.get('name','')).replace(' ','')=='wigburggenai']
+              if len(matches)!=1:raise SystemExit('Authorization did not identify exactly one Wigburg Gen AI page')
+              page=matches[0]['id'];token=matches[0]['access_token']
+              print('::add-mask::'+token,flush=True)
+          print('Verified Wigburg Gen AI page',page,flush=True)
+          if str(page)!='1556073874256953':raise SystemExit('Wrong page')
+          targets=json.loads('[["01","1655785326303068"],["02","1919446516060625"],["03","1544260004230930"],["04","1700536318182483"],["05","3035699226804147"],["06","1084317871365430"],["07","1724192269143275"],["08","2696864774096944"],["09","1579954003966351"],["10","1883729726110364"],["11","29353563474339541"],["12","1654858007699798"],["13","1737339944443954"],["14","1780815540279687"],["15","1519782626782280"],["16","1447589424113328"],["17","1499408941646894"],["18","1753076999933176"],["19","1458420349393456"],["20","4160656624228738"],["21","1741799510866603"],["22","1063143129403455"],["23","2162484427962782"],["24","4255400688094371"],["25","1205674981970833"],["26","2152737612033283"],["27","1723004932780134"],["28","2528492487681848"],["29","1688822036221724"],["30","1003787485944970"],["31","1863047458145448"],["32","1495813491994585"],["33","1705923434565070"],["34","2794060871015961"],["35","1463758855515985"],["36","1698426415395687"],["37","29352212347814740"],["38","4848534065426448"],["39","1675410033513566"],["40","1719411422956769"],["41","1175920505032406"],["42","1198725625950932"],["43","2335040930404696"],["44","2728945244203026"],["45","1197747209445282"],["46","1395920292544429"],["47","1732534368567895"],["48","1669788127722732"],["49","1649345409826063"]]')
+          # Read-only: no Facebook create, update, delete, or publish operations.
+          flags={}
+          for field in ('is_published','age_restrictions','country_restrictions'):
+              d=get(page,token,{'fields':'id,'+field})
+              value=(d or {}).get(field)
+              flags[field]=value if isinstance(value,bool) else ('not returned' if value is None else 'configured' if value else 'empty')
+          print('PAGE_VISIBILITY',json.dumps(flags),flush=True)
+          reels,reels_ok=collect(page+'/video_reels',token,'id,permalink_url')
+          posts,posts_ok=collect(page+'/published_posts',token,'id,permalink_url,attachments{target{id},media_type,type}')
+          reels_ids={str(r.get('id')) for r in reels}
+          post_ids=set()
+          for p in posts:
+              post_ids.add(str(p.get('id','')).split('_')[-1])
+              for a in (p.get('attachments') or {}).get('data',[]):
+                  post_ids.add(str((a.get('target') or {}).get('id','')))
+          print('HISTORY_COMPLETE',json.dumps({'reels':reels_ok,'published_posts':posts_ok}),flush=True)
+          # Sample optional read-only fields separately; never output any custom audience identifiers.
+          supported=[]
+          for field in ('privacy','published','is_published'):
+              d=get(targets[0][1],token,{'fields':'id,'+field})
+              if d is not None and field in d:supported.append(field)
+          print('OPTIONAL_FIELDS_SUPPORTED',json.dumps(supported),flush=True)
+          from concurrent.futures import ThreadPoolExecutor
+          def check(item):
+              n,vid=item
+              d=get(vid,token,{'fields':'id,status,permalink_url'+(' ,'+','.join(supported) if supported else '').replace(' ','')})
+              status=(d or {}).get('status') or {}
+              phase=status.get('publishing_phase') or {}
+              privacy=(d or {}).get('privacy')
+              privacy_val=privacy.get('value') if isinstance(privacy,dict) else privacy
+              if privacy_val not in ('EVERYONE','PUBLIC','ALL_FRIENDS','FRIENDS_OF_FRIENDS','SELF','CUSTOM','FRIENDS','NONE'):privacy_val='not returned' if privacy_val is None else 'other'
+              row={'n':n,'id':vid,'readable':bool(d and str(d.get('id'))==vid),'in_reel_history':vid in reels_ids,'in_published_post_history':vid in post_ids,'video_status':status.get('video_status'),'publishing_status':phase.get('status'),'publish_state':phase.get('publish_status'),'privacy':privacy_val,'published':(d or {}).get('published'),'is_published':(d or {}).get('is_published'),'permalink_returned':bool((d or {}).get('permalink_url'))}
+              return row
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              rows=list(pool.map(check,targets))
+          for row in rows:print('VISIBILITY_ROW',json.dumps(row),flush=True)
+          print('VISIBILITY_SUMMARY',json.dumps({'total':len(rows),'readable':sum(r['readable'] for r in rows),'reel_history':sum(r['in_reel_history'] for r in rows),'post_history':sum(r['in_published_post_history'] for r in rows),'publish_complete':sum(r['publishing_status']=='complete' for r in rows),'public_privacy':sum(r['privacy'] in ('EVERYONE','PUBLIC') for r in rows)}),flush=True)
+          PY
